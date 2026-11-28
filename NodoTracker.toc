@@ -8,5 +8,6 @@
 ## IconTexture: Interface\Icons\Spell_Holy_HolyGuidance
 ## SavedVariablesPerCharacter: NodoTrackerDB
 ## X-License: MIT
+## X-Curse-Project-ID: 1838176
 
 NodoTracker.lua
