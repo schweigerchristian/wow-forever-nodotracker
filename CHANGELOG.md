@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 – 2026-11-28
 
+- Author is now Nodormi (`.toc`, license); removed the website link from the `.toc`
 - `.toc`: addon list icon, category, German notes, website and license fields
 - MIT license
 - Addon files moved to the repository root, so the repo can be cloned straight into `AddOns/NodoTracker`
