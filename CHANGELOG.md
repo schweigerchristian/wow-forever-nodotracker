@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2 – 2026-11-29
+
+- Fixed: Lua error while loading – the mode dropdown asked for the saved settings before they were loaded
+
 ## 1.1.1 – 2026-11-28
 
 - Author is now Nodormi (`.toc`, license); removed the website link from the `.toc`

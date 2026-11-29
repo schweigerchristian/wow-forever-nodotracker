@@ -3,7 +3,7 @@
 ## Notes: Tracks XP and gold for this session and overall
 ## Notes-deDE: Zeigt XP und Gold für die aktuelle Sitzung und insgesamt
 ## Author: Nodormi
-## Version: 1.1.1
+## Version: 1.1.2
 ## Category: Leveling
 ## IconTexture: Interface\Icons\Spell_Holy_HolyGuidance
 ## SavedVariablesPerCharacter: NodoTrackerDB

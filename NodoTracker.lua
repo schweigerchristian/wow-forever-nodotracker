@@ -288,7 +288,8 @@ end
 ---------------------------------------------------------------------------
 -- Content
 ---------------------------------------------------------------------------
-local function isSession() return (db.tab or "session") == "session" end
+-- db is nil until ADDON_LOADED; Blizzard's menu already asks while the file loads
+local function isSession() return not db or (db.tab or "session") == "session" end
 
 function f.render()
   if not S or not opt then return end
