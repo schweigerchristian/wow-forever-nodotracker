@@ -12,6 +12,7 @@ XP and gold tracker for **WoW Forever** (Interface 16001), styled like Blizzard'
 - Level progress with XP left and ETA
 - Experience per hour, split into kills, quests and other (exploration)
 - Gold per hour, net total, income and spending
+- History graph (arrow at the bottom): experience and net gold per day plus gold balance for the last 14 days
 - Settings in *Options → AddOns → NodoTracker* (font, sizes, width, scale, background)
 
 ## Install
