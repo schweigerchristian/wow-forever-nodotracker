@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 – 2026-12-28
+
+- New: history graph for the last 14 days, opened with the arrow at the bottom of the window. Bars for experience and net gold per day, a line for the gold balance, details per day on mouseover
+- Daily values are recorded per character from this version on; earlier days stay empty
+- The window now always grows downwards
+
 ## 1.1.2 – 2026-11-29
 
 - Fixed: Lua error while loading – the mode dropdown asked for the saved settings before they were loaded

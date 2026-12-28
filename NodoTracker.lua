@@ -82,9 +82,38 @@ local function syncBaseline()
   lastMoney = GetMoney()
 end
 
+-- Daily history for the graph: db.days["2026-12-28"] = bucket + money (gold at
+-- the end of the day). A day only exists if the character was online.
+-- Imported days can lack money and seconds; approx = spending is calculated,
+-- incomeOnly = spending is unknown (faded bar, not part of the 14 day total).
+local HISTORY = 15      -- days shown: today and the 14 days before
+local KEEP_DAYS = 90    -- days saved
+
+-- noon avoids off-by-one days around daylight saving changes
+local function dayTime(ago)
+  local d = date("*t")
+  return time({ year = d.year, month = d.month, day = d.day, hour = 12 }) - ago * 86400
+end
+local function dayKey(ago) return date("%Y-%m-%d", dayTime(ago)) end
+
+local function today()
+  local key = date("%Y-%m-%d")
+  local day = db.days[key]
+  if not day then
+    day = newBucket()
+    day.money = GetMoney()
+    db.days[key] = day
+    local oldest = dayKey(KEEP_DAYS)
+    for k in pairs(db.days) do if k < oldest then db.days[k] = nil end end
+  end
+  return day
+end
+
 local function add(field, v)
   S[field] = S[field] + v
   A[field] = A[field] + v
+  local day = today()
+  day[field] = day[field] + v
 end
 
 -- XP source is matched by a short time window between the XP update and the
@@ -139,11 +168,18 @@ f:SetPoint("CENTER", 0, 200)
 f:SetMovable(true); f:EnableMouse(true); f:SetClampedToScreen(true)
 f:RegisterForDrag("LeftButton")
 f:SetScript("OnDragStart", f.StartMoving)
-f:SetScript("OnDragStop", function(self)
-  self:StopMovingOrSizing()
-  local p, _, rp, x, y = self:GetPoint()
-  db.pos = { p, rp, x, y }
-end)
+
+-- Anchor the window by its top left corner, so it always grows downwards
+local function anchorTop()
+  local left, top = f:GetLeft(), f:GetTop()
+  if not left or not top then return end
+  local x, y = left, top - UIParent:GetHeight() / f:GetScale()
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x, y)
+  db.pos = { "TOPLEFT", "TOPLEFT", x, y }
+end
+local function stopDrag() f:StopMovingOrSizing(); anchorTop() end
+f:SetScript("OnDragStop", stopDrag)
 
 local background = f:CreateTexture(nil, "BACKGROUND", nil, 0)
 background:SetAtlas("damagemeters-background")
@@ -245,6 +281,234 @@ L.gold    = makeRow(ICON.coin)
 L.goldSub = makeSub()
 
 ---------------------------------------------------------------------------
+-- History graph: XP per day, net gold per day, gold balance (last 14 days and today)
+---------------------------------------------------------------------------
+local PAD, BAR_H, LINE_H, TOGGLE_H = 8, 44, 34, 14
+
+local graph = CreateFrame("Frame", nil, f)
+graph:Hide()
+
+local function flat(parent, layer, r, g, b, a)
+  local t = parent:CreateTexture(nil, layer)
+  t:SetTexture(WHITE); t:SetVertexColor(r, g, b, a or 1)
+  return t
+end
+
+graph.divider = flat(graph, "ARTWORK", 0.42, 0.31, 0.13)
+graph.divider:SetHeight(1)
+graph.divider:SetPoint("TOPLEFT", PAD, -3); graph.divider:SetPoint("TOPRIGHT", -PAD, -3)
+
+local function makePlot(title)
+  local p = { bars = {}, segments = {} }
+  p.right = graph:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  p.right:SetJustifyH("RIGHT")
+  p.left = graph:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  p.left:SetJustifyH("LEFT"); p.left:SetWordWrap(false)
+  p.left:SetPoint("RIGHT", p.right, "LEFT", -6, 0)
+  p.title = title
+  p.axis = flat(graph, "ARTWORK", 0.47, 0.42, 0.31)
+  p.axis:SetHeight(1)
+  return p
+end
+
+local plotXP = makePlot("Experience " .. GREY .. "last 14 days|r")
+local plotGold = makePlot("Gold " .. GREY .. "last 14 days|r")
+local plotMoney = makePlot("Balance")
+for i = 1, HISTORY do
+  plotXP.bars[i] = flat(graph, "ARTWORK", 0.65, 0.42, 0.88)
+  plotGold.bars[i] = flat(graph, "ARTWORK", 1, 1, 1)
+end
+for i = 1, HISTORY - 1 do
+  local l = graph:CreateLine(nil, "ARTWORK")
+  l:SetColorTexture(1, 0.82, 0, 1); l:SetThickness(1.5)
+  plotMoney.segments[i] = l
+end
+plotMoney.dot = flat(graph, "OVERLAY", 1, 0.82, 0)
+plotMoney.dot:SetSize(4, 4)
+
+local axisLabels = {}
+for ago = 0, HISTORY - 1, 7 do
+  local fs = graph:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  fs:SetText(GREY .. (ago == 0 and "Today" or "-" .. ago) .. "|r")
+  axisLabels[ago] = fs
+end
+
+local highlight = flat(graph, "BACKGROUND", 1, 1, 1, 0.12)
+highlight:Hide()
+
+-- one invisible column per day for the tooltip; dragging still moves the window
+local columns = {}
+
+local function signedMoney(c)
+  return (c >= 0 and itex(ICON.up, 12, 64, 220, 64) or itex(ICON.down, 12, 230, 60, 60)) .. " " .. money(c, 11)
+end
+
+local function showDay(col)
+  highlight:ClearAllPoints(); highlight:SetAllPoints(col); highlight:Show()
+  GameTooltip:SetOwner(col, "ANCHOR_NONE")
+  GameTooltip:ClearAllPoints()
+  if (f:GetLeft() or 0) * f:GetScale() > UIParent:GetWidth() / 2 then
+    GameTooltip:SetPoint("TOPRIGHT", graph, "TOPLEFT", -6, 0)
+  else
+    GameTooltip:SetPoint("TOPLEFT", graph, "TOPRIGHT", 6, 0)
+  end
+  local ago = HISTORY - col.index
+  local day = db.days[dayKey(ago)]
+  GameTooltip:SetText(ago == 0 and "Today" or date("%a, %b %d", dayTime(ago)))
+  if day then
+    local function line(l, r, sub)
+      if sub then GameTooltip:AddDoubleLine(l, r, 0.66, 0.6, 0.47, 1, 1, 1)
+      else GameTooltip:AddDoubleLine(l, r, 1, 1, 1, 1, 1, 1) end
+    end
+    line("Experience", num(day.xp) .. (day.levels > 0 and GOLD .. "  +" .. day.levels .. " lvl|r" or ""))
+    line("Kills / Quests", num(day.kill) .. " / " .. num(day.quest), true)
+    if day.incomeOnly then
+      line("Income", money(day.earned, 11))
+      line("Spent", "unknown", true)
+    else
+      local approx = day.approx and "~" or ""
+      line("Gold", approx .. signedMoney(day.earned - day.spent))
+      line("Income / Spent", approx .. money(day.earned, 11) .. " / " .. approx .. money(day.spent, 11), true)
+    end
+    if day.money then line("Balance", (day.approx and "~" or "") .. money(day.money, 11)) end
+    if day.seconds > 0 then line("Played", duration(day.seconds), true) end
+  else
+    GameTooltip:AddLine("No data", 0.66, 0.6, 0.47)
+  end
+  GameTooltip:Show()
+end
+
+for i = 1, HISTORY do
+  local col = CreateFrame("Frame", nil, graph)
+  col.index = i
+  col:EnableMouse(true)
+  col:RegisterForDrag("LeftButton")
+  col:SetScript("OnDragStart", function() f:StartMoving() end)
+  col:SetScript("OnDragStop", stopDrag)
+  col:SetScript("OnEnter", showDay)
+  col:SetScript("OnLeave", function() highlight:Hide(); GameTooltip:Hide() end)
+  columns[i] = col
+end
+
+local toggle = CreateFrame("Button", nil, f)
+toggle:SetHeight(TOGGLE_H)
+toggle:SetPoint("BOTTOMLEFT", 2, 2); toggle:SetPoint("BOTTOMRIGHT", -2, 2)
+toggle:SetHighlightTexture(WHITE)
+toggle:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.1)
+toggle.arrow = toggle:CreateTexture(nil, "ARTWORK")
+toggle.arrow:SetSize(12, 12); toggle.arrow:SetPoint("CENTER")
+toggle:RegisterForDrag("LeftButton")
+toggle:SetScript("OnDragStart", function() f:StartMoving() end)
+toggle:SetScript("OnDragStop", stopDrag)
+
+-- Returns the height it needs. Balance has its own scale (lowest to highest
+-- value shown), so it is a separate strip and not drawn over the bars.
+local function drawGraph()
+  local fontH = math.max(7, opt.size - 2) + 5
+  local width = opt.width - 4 - 2 * PAD
+  local step = width / HISTORY
+  local barW = math.max(2, math.floor(step * 0.7))
+  local function colX(i) return PAD + (i - 0.5) * step end
+
+  local days, maxXP, maxUp, maxDown, sumXP, sumGold = {}, 0, 0, 0, 0, 0
+  local balance, minM, maxM, carry = {}, nil, nil, nil
+  for i = 1, HISTORY do
+    local day = db.days[dayKey(HISTORY - i)]
+    days[i] = day
+    if day then
+      local net = day.earned - day.spent
+      maxXP = math.max(maxXP, day.xp)
+      maxUp = math.max(maxUp, net); maxDown = math.max(maxDown, -net)
+      sumXP = sumXP + day.xp
+      if not day.incomeOnly then sumGold = sumGold + net end
+      carry = day.money or carry
+    end
+    balance[i] = carry -- days offline keep the last known balance
+    if carry then
+      minM = math.min(minM or carry, carry); maxM = math.max(maxM or carry, carry)
+    end
+  end
+
+  local y = -8
+  local function place(p, height, axisY, value)
+    p.right:ClearAllPoints(); p.right:SetPoint("TOPRIGHT", graph, "TOPRIGHT", -PAD, y)
+    p.left:SetPoint("TOPLEFT", graph, "TOPLEFT", PAD, y)
+    p.left:SetText(p.title); p.right:SetText(value)
+    y = y - fontH
+    if axisY then
+      p.axis:ClearAllPoints()
+      p.axis:SetPoint("TOPLEFT", PAD, y - axisY); p.axis:SetPoint("TOPRIGHT", -PAD, y - axisY)
+    end
+    p.axis:SetShown(axisY ~= nil)
+    local top = y
+    y = y - height - 7
+    return top
+  end
+  local function bar(t, i, base, h, down)
+    t:ClearAllPoints()
+    t:SetSize(barW, math.max(1, h))
+    t:SetPoint(down and "TOP" or "BOTTOM", graph, "TOPLEFT", colX(i), down and base - 1 or base)
+    t:Show()
+  end
+
+  -- XP (not at max level)
+  local showXP = UnitLevel("player") < (GetMaxPlayerLevel and GetMaxPlayerLevel() or 60)
+  plotXP.left:SetShown(showXP); plotXP.right:SetShown(showXP); plotXP.axis:Hide()
+  local top = showXP and place(plotXP, BAR_H, BAR_H, num(sumXP))
+  for i, t in ipairs(plotXP.bars) do
+    local v = showXP and days[i] and days[i].xp or 0
+    if v > 0 then bar(t, i, top - BAR_H, v / maxXP * (BAR_H - 2)) else t:Hide() end
+  end
+
+  -- Net gold: up green, down red, one scale for both directions
+  local range = math.max(1, maxUp + maxDown)
+  local zero = maxUp + maxDown > 0 and maxUp / range * (BAR_H - 2) + 1 or BAR_H
+  top = place(plotGold, BAR_H, zero, signedMoney(sumGold))
+  for i, t in ipairs(plotGold.bars) do
+    local v = days[i] and days[i].earned - days[i].spent or 0
+    if v ~= 0 then
+      if v > 0 then t:SetVertexColor(0.25, 0.86, 0.25, days[i].incomeOnly and 0.4 or 1) else t:SetVertexColor(0.9, 0.24, 0.24) end
+      bar(t, i, top - zero, math.abs(v) / range * (BAR_H - 2), v < 0)
+    else
+      t:Hide()
+    end
+  end
+
+  -- Balance line
+  top = place(plotMoney, LINE_H, nil, money(balance[HISTORY] or 0, 11))
+  local function lineY(v)
+    local rel = maxM > minM and (v - minM) / (maxM - minM) or 0.5
+    return top - 3 - (1 - rel) * (LINE_H - 6)
+  end
+  for i, l in ipairs(plotMoney.segments) do
+    if balance[i] then
+      l:SetStartPoint("TOPLEFT", graph, colX(i), lineY(balance[i]))
+      l:SetEndPoint("TOPLEFT", graph, colX(i + 1), lineY(balance[i + 1]))
+      l:Show()
+    else
+      l:Hide()
+    end
+  end
+  plotMoney.dot:SetShown(balance[HISTORY] ~= nil)
+  if balance[HISTORY] then
+    plotMoney.dot:ClearAllPoints()
+    plotMoney.dot:SetPoint("CENTER", graph, "TOPLEFT", colX(HISTORY), lineY(balance[HISTORY]))
+  end
+
+  for ago, fs in pairs(axisLabels) do
+    fs:ClearAllPoints()
+    if ago == 0 then fs:SetPoint("TOPRIGHT", graph, "TOPRIGHT", -PAD, y + 4)
+    else fs:SetPoint("TOP", graph, "TOPLEFT", colX(HISTORY - ago), y + 4) end
+  end
+  for i, col in ipairs(columns) do
+    col:ClearAllPoints()
+    col:SetPoint("TOPLEFT", PAD + (i - 1) * step, -8)
+    col:SetSize(step, -y - 8)
+  end
+  return -y + fontH
+end
+
+---------------------------------------------------------------------------
 -- Style & layout
 ---------------------------------------------------------------------------
 local function rowHeight() return math.max(opt.icon, opt.size + 6) end
@@ -264,6 +528,11 @@ local function applyStyle()
       row.text:SetPoint("LEFT", h + 6, 0)
     end
   end
+  local small = math.max(7, opt.size - 2)
+  for _, p in ipairs({ plotXP, plotGold, plotMoney }) do
+    p.left:SetFont(font, small, "OUTLINE"); p.right:SetFont(font, small, "OUTLINE")
+  end
+  for _, fs in pairs(axisLabels) do fs:SetFont(font, math.max(7, opt.size - 3), "OUTLINE") end
   background:SetAlpha(opt.alpha)
   f:SetScale(opt.scale)
   f:SetWidth(opt.width)
@@ -282,7 +551,16 @@ local function layout(visible)
       row:Hide()
     end
   end
-  f:SetHeight(-y + 6)
+  graph:SetShown(db.graph == true)
+  toggle.arrow:SetTexture(db.graph and ICON.up or ICON.down)
+  if db.graph then
+    graph:ClearAllPoints()
+    graph:SetPoint("TOPLEFT", f, "TOPLEFT", 2, y); graph:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, y)
+    local h = drawGraph()
+    graph:SetHeight(h)
+    y = y - h
+  end
+  f:SetHeight(-y + 4 + TOGGLE_H)
 end
 
 ---------------------------------------------------------------------------
@@ -362,9 +640,15 @@ f:SetScript("OnUpdate", function(_, dt)
   S.seconds = S.seconds + dt
   A.seconds = A.seconds + dt
   acc = acc + dt
-  if acc >= 1 then acc = 0; f.render() end
+  if acc >= 1 then
+    local day = today()
+    day.seconds = day.seconds + acc
+    acc = 0
+    f.render()
+  end
 end)
 f:HookScript("OnShow", function() f.render() end)
+toggle:SetScript("OnClick", function() db.graph = not db.graph; f.render() end)
 
 local function setTab(tab) db.tab = tab; f.render() end
 local function resetSession()
@@ -470,6 +754,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
     db = NodoTrackerDB
     db.all = db.all or newBucket()
     A = db.all
+    db.days = db.days or {}
     db.opt = db.opt or {}
     for k, v in pairs(DEFAULTS) do if db.opt[k] == nil then db.opt[k] = v end end
     opt = db.opt
@@ -482,7 +767,9 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
     if a1 or not db.session then db.session = newBucket() end
     S = db.session
     syncBaseline()
+    today().money = lastMoney
     f.render()
+    if not db.pos or db.pos[1] ~= "TOPLEFT" then anchorTop() end
 
   elseif not S then
     return
@@ -523,6 +810,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
     local d = now - lastMoney
     if d > 0 then add("earned", d) elseif d < 0 then add("spent", -d) end
     lastMoney = now
+    today().money = now
     f.render()
   end
 end)
