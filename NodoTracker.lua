@@ -84,6 +84,8 @@ end
 
 -- Daily history for the graph: db.days["2026-12-28"] = bucket + money (gold at
 -- the end of the day). A day only exists if the character was online.
+-- Imported days can lack money and seconds; approx = spending is calculated,
+-- incomeOnly = spending is unknown (faded bar, not part of the 14 day total).
 local HISTORY = 15      -- days shown: today and the 14 days before
 local KEEP_DAYS = 90    -- days saved
 
@@ -360,10 +362,16 @@ local function showDay(col)
     end
     line("Experience", num(day.xp) .. (day.levels > 0 and GOLD .. "  +" .. day.levels .. " lvl|r" or ""))
     line("Kills / Quests", num(day.kill) .. " / " .. num(day.quest), true)
-    line("Gold", signedMoney(day.earned - day.spent))
-    line("Income / Spent", money(day.earned, 11) .. " / " .. money(day.spent, 11), true)
-    line("Balance", money(day.money, 11))
-    line("Played", duration(day.seconds), true)
+    if day.incomeOnly then
+      line("Income", money(day.earned, 11))
+      line("Spent", "unknown", true)
+    else
+      local approx = day.approx and "~" or ""
+      line("Gold", approx .. signedMoney(day.earned - day.spent))
+      line("Income / Spent", approx .. money(day.earned, 11) .. " / " .. approx .. money(day.spent, 11), true)
+    end
+    if day.money then line("Balance", (day.approx and "~" or "") .. money(day.money, 11)) end
+    if day.seconds > 0 then line("Played", duration(day.seconds), true) end
   else
     GameTooltip:AddLine("No data", 0.66, 0.6, 0.47)
   end
@@ -411,8 +419,9 @@ local function drawGraph()
       local net = day.earned - day.spent
       maxXP = math.max(maxXP, day.xp)
       maxUp = math.max(maxUp, net); maxDown = math.max(maxDown, -net)
-      sumXP = sumXP + day.xp; sumGold = sumGold + net
-      carry = day.money
+      sumXP = sumXP + day.xp
+      if not day.incomeOnly then sumGold = sumGold + net end
+      carry = day.money or carry
     end
     balance[i] = carry -- days offline keep the last known balance
     if carry then
@@ -458,7 +467,7 @@ local function drawGraph()
   for i, t in ipairs(plotGold.bars) do
     local v = days[i] and days[i].earned - days[i].spent or 0
     if v ~= 0 then
-      if v > 0 then t:SetVertexColor(0.25, 0.86, 0.25) else t:SetVertexColor(0.9, 0.24, 0.24) end
+      if v > 0 then t:SetVertexColor(0.25, 0.86, 0.25, days[i].incomeOnly and 0.4 or 1) else t:SetVertexColor(0.9, 0.24, 0.24) end
       bar(t, i, top - zero, math.abs(v) / range * (BAR_H - 2), v < 0)
     else
       t:Hide()
